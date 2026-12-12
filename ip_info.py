@@ -8,20 +8,34 @@ tersebut valid, lalu mengambil informasi lokasinya dari REST API
 ip-api.com. Informasi yang ditampilkan antara lain negara, kota,
 penyedia layanan internet (ISP), koordinat, dan zona waktu.
 
+Fitur dasar dibuat pada Activity 3. Pada Activity 4 aplikasi
+dikembangkan dari backlog dengan tambahan riwayat pencarian, ekspor
+hasil ke JSON dan CSV, serta pencarian banyak alamat sekaligus
+(batch) dari file.
+
 Cara menjalankan:
     python3 ip_info.py 8.8.8.8
     python3 ip_info.py 2001:4860:4860::8888
+    python3 ip_info.py --batch daftar_ip.txt --csv hasil.csv
+    python3 ip_info.py --riwayat
     python3 ip_info.py            (mode interaktif)
 """
 
+import argparse
+import csv
 import ipaddress
-import sys
+import json
+import os
+from datetime import datetime
 
 import requests
 
 # Endpoint REST API yang dipakai. Layanan ini gratis dan tidak
 # membutuhkan API key, jadi aplikasi bisa langsung dijalankan.
 API_URL = "http://ip-api.com/json/{ip}"
+
+# File tempat riwayat pencarian disimpan.
+FILE_RIWAYAT = "riwayat.json"
 
 
 def periksa_alamat(teks):
@@ -47,6 +61,19 @@ def periksa_alamat(teks):
     }
 
 
+def jenis_alamat(pemeriksaan):
+    """Menentukan sebutan jenis alamat dari hasil pemeriksaan."""
+    if pemeriksaan["global"]:
+        return "publik"
+    if pemeriksaan["loopback"]:
+        return "loopback"
+    if pemeriksaan["multicast"]:
+        return "multicast"
+    if pemeriksaan["privat"]:
+        return "privat"
+    return "reserved"
+
+
 def ambil_info_dari_api(ip):
     """Mengambil informasi lokasi alamat IP dari REST API.
 
@@ -68,81 +95,211 @@ def ambil_info_dari_api(ip):
     return data
 
 
-def tampilkan_hasil(pemeriksaan, info):
-    """Menampilkan hasil pemeriksaan dan info lokasi ke layar."""
-    print()
-    print(f"Alamat IP   : {pemeriksaan['ip']}")
-    print(f"Versi       : IPv{pemeriksaan['versi']}")
+def buat_catatan(pemeriksaan, info):
+    """Menyusun satu catatan hasil pencarian.
+
+    Catatan ini dipakai untuk ditampilkan, disimpan ke riwayat,
+    dan diekspor ke JSON atau CSV, jadi bentuknya dibuat rata.
+    """
+    catatan = {
+        "waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "ip": pemeriksaan["ip"],
+        "versi": f"IPv{pemeriksaan['versi']}",
+        "jenis": jenis_alamat(pemeriksaan),
+        "negara": "",
+        "wilayah": "",
+        "kota": "",
+        "kode_pos": "",
+        "koordinat": "",
+        "zona_waktu": "",
+        "isp": "",
+        "organisasi": "",
+        "as": "",
+        "keterangan": "",
+    }
 
     if info is None:
-        # Alamat privat, loopback, dan sejenisnya tidak punya
-        # informasi lokasi publik, jadi tidak perlu ditanyakan ke API.
-        if pemeriksaan["loopback"]:
-            jenis = "loopback, alamat ini menunjuk ke perangkat sendiri"
-        elif pemeriksaan["multicast"]:
-            jenis = "multicast, dipakai untuk mengirim data ke banyak perangkat"
-        elif pemeriksaan["privat"]:
-            jenis = "privat, hanya dipakai di jaringan lokal"
-        else:
-            jenis = "reserved, dicadangkan untuk keperluan khusus"
-        print(f"Jenis       : {jenis}")
-        print("Keterangan  : alamat ini tidak memiliki informasi lokasi publik.")
+        catatan["keterangan"] = "Alamat ini tidak memiliki informasi lokasi publik."
+    elif "error" in info:
+        catatan["keterangan"] = info["error"]
+    else:
+        catatan["negara"] = f"{info.get('country', '')} ({info.get('countryCode', '')})"
+        catatan["wilayah"] = info.get("regionName", "")
+        catatan["kota"] = info.get("city", "")
+        catatan["kode_pos"] = info.get("zip", "")
+        catatan["koordinat"] = f"{info.get('lat', '')}, {info.get('lon', '')}"
+        catatan["zona_waktu"] = info.get("timezone", "")
+        catatan["isp"] = info.get("isp", "")
+        catatan["organisasi"] = info.get("org", "")
+        catatan["as"] = info.get("as", "")
+
+    return catatan
+
+
+def tampilkan_catatan(catatan):
+    """Menampilkan satu catatan hasil pencarian ke layar."""
+    print()
+    print(f"Alamat IP   : {catatan['ip']}")
+    print(f"Versi       : {catatan['versi']}")
+    print(f"Jenis       : {catatan['jenis']}")
+
+    if catatan["keterangan"]:
+        print(f"Keterangan  : {catatan['keterangan']}")
         return
 
-    if "error" in info:
-        print(f"Keterangan  : {info['error']}")
+    print(f"Negara      : {catatan['negara']}")
+    print(f"Wilayah     : {catatan['wilayah']}")
+    print(f"Kota        : {catatan['kota']}")
+    print(f"Kode pos    : {catatan['kode_pos'] or '-'}")
+    print(f"Koordinat   : {catatan['koordinat']}")
+    print(f"Zona waktu  : {catatan['zona_waktu']}")
+    print(f"ISP         : {catatan['isp']}")
+    print(f"Organisasi  : {catatan['organisasi'] or '-'}")
+    print(f"AS          : {catatan['as']}")
+
+
+def simpan_ke_riwayat(catatan):
+    """Menambahkan catatan ke file riwayat pencarian."""
+    riwayat = []
+    if os.path.exists(FILE_RIWAYAT):
+        try:
+            with open(FILE_RIWAYAT, encoding="utf-8") as berkas:
+                riwayat = json.load(berkas)
+        except (json.JSONDecodeError, OSError):
+            riwayat = []
+
+    riwayat.append(catatan)
+    with open(FILE_RIWAYAT, "w", encoding="utf-8") as berkas:
+        json.dump(riwayat, berkas, indent=2, ensure_ascii=False)
+
+
+def tampilkan_riwayat():
+    """Menampilkan isi riwayat pencarian yang pernah dilakukan."""
+    if not os.path.exists(FILE_RIWAYAT):
+        print("Riwayat masih kosong, belum ada pencarian yang tersimpan.")
         return
 
-    print("Jenis       : publik (global)")
-    print(f"Negara      : {info.get('country', '-')} ({info.get('countryCode', '-')})")
-    print(f"Wilayah     : {info.get('regionName', '-')}")
-    print(f"Kota        : {info.get('city', '-')}")
-    print(f"Kode pos    : {info.get('zip') or '-'}")
-    print(f"Koordinat   : {info.get('lat', '-')}, {info.get('lon', '-')}")
-    print(f"Zona waktu  : {info.get('timezone', '-')}")
-    print(f"ISP         : {info.get('isp', '-')}")
-    print(f"Organisasi  : {info.get('org') or '-'}")
-    print(f"AS          : {info.get('as', '-')}")
+    with open(FILE_RIWAYAT, encoding="utf-8") as berkas:
+        riwayat = json.load(berkas)
+
+    if not riwayat:
+        print("Riwayat masih kosong, belum ada pencarian yang tersimpan.")
+        return
+
+    print(f"Riwayat pencarian ({len(riwayat)} catatan):")
+    for nomor, catatan in enumerate(riwayat, start=1):
+        lokasi = catatan["kota"] or catatan["keterangan"]
+        print(f"{nomor}. [{catatan['waktu']}] {catatan['ip']} "
+              f"({catatan['versi']}, {catatan['jenis']}) - {lokasi}")
+
+
+def ekspor_json(daftar_catatan, nama_file):
+    """Menyimpan daftar catatan ke file JSON."""
+    with open(nama_file, "w", encoding="utf-8") as berkas:
+        json.dump(daftar_catatan, berkas, indent=2, ensure_ascii=False)
+    print(f"Hasil diekspor ke {nama_file}")
+
+
+def ekspor_csv(daftar_catatan, nama_file):
+    """Menyimpan daftar catatan ke file CSV."""
+    if not daftar_catatan:
+        print("Tidak ada hasil yang bisa diekspor.")
+        return
+
+    kolom = list(daftar_catatan[0].keys())
+    with open(nama_file, "w", newline="", encoding="utf-8") as berkas:
+        penulis = csv.DictWriter(berkas, fieldnames=kolom)
+        penulis.writeheader()
+        penulis.writerows(daftar_catatan)
+    print(f"Hasil diekspor ke {nama_file}")
 
 
 def proses_satu_alamat(teks):
-    """Memproses satu alamat IP dari awal sampai ditampilkan."""
+    """Memproses satu alamat IP dan mengembalikan catatannya.
+
+    Mengembalikan None kalau alamat yang dimasukkan tidak valid.
+    Setiap pencarian yang valid otomatis masuk ke riwayat.
+    """
     pemeriksaan = periksa_alamat(teks)
     if pemeriksaan is None:
         print(f"\n'{teks.strip()}' bukan alamat IPv4 atau IPv6 yang valid.")
         print("Contoh yang benar: 8.8.8.8 atau 2001:4860:4860::8888")
-        return False
+        return None
 
     # Hanya alamat publik yang ditanyakan ke API.
     info = ambil_info_dari_api(pemeriksaan["ip"]) if pemeriksaan["global"] else None
-    tampilkan_hasil(pemeriksaan, info)
-    return True
+    catatan = buat_catatan(pemeriksaan, info)
+    tampilkan_catatan(catatan)
+    simpan_ke_riwayat(catatan)
+    return catatan
+
+
+def proses_batch(nama_file):
+    """Memproses banyak alamat IP dari file, satu alamat per baris."""
+    try:
+        with open(nama_file, encoding="utf-8") as berkas:
+            baris = [b.strip() for b in berkas if b.strip()]
+    except OSError as err:
+        print(f"File batch tidak bisa dibaca: {err}")
+        return []
+
+    print(f"Memproses {len(baris)} alamat dari {nama_file}...")
+    hasil = []
+    for teks in baris:
+        catatan = proses_satu_alamat(teks)
+        if catatan is not None:
+            hasil.append(catatan)
+    return hasil
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Aplikasi Info Alamat IPv4/IPv6 - Kelompok 9")
+    parser.add_argument("ip", nargs="?", help="alamat IPv4 atau IPv6 yang dicari")
+    parser.add_argument("--batch", metavar="FILE",
+                        help="file berisi daftar alamat IP, satu per baris")
+    parser.add_argument("--json", metavar="FILE", help="ekspor hasil ke file JSON")
+    parser.add_argument("--csv", metavar="FILE", help="ekspor hasil ke file CSV")
+    parser.add_argument("--riwayat", action="store_true",
+                        help="tampilkan riwayat pencarian")
+    argumen = parser.parse_args()
+
     print("=" * 56)
     print("Aplikasi Info Alamat IPv4/IPv6 - Kelompok 9")
     print("=" * 56)
 
-    # Kalau alamat diberikan lewat argumen, langsung proses.
-    if len(sys.argv) > 1:
-        proses_satu_alamat(sys.argv[1])
+    if argumen.riwayat:
+        tampilkan_riwayat()
         return
 
-    # Mode interaktif: pengguna bisa memeriksa berkali-kali.
-    print("Masukkan alamat IPv4 atau IPv6, ketik 'keluar' untuk berhenti.")
-    while True:
-        try:
-            masukan = input("\nAlamat IP: ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if masukan.strip().lower() in ("keluar", "exit", "quit"):
-            break
-        if masukan.strip():
-            proses_satu_alamat(masukan)
+    hasil = []
+    if argumen.batch:
+        hasil = proses_batch(argumen.batch)
+    elif argumen.ip:
+        catatan = proses_satu_alamat(argumen.ip)
+        if catatan is not None:
+            hasil = [catatan]
+    else:
+        # Mode interaktif: pengguna bisa memeriksa berkali-kali.
+        print("Masukkan alamat IPv4 atau IPv6, ketik 'keluar' untuk berhenti.")
+        while True:
+            try:
+                masukan = input("\nAlamat IP: ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if masukan.strip().lower() in ("keluar", "exit", "quit"):
+                break
+            if masukan.strip():
+                catatan = proses_satu_alamat(masukan)
+                if catatan is not None:
+                    hasil.append(catatan)
+        print("Terima kasih sudah menggunakan aplikasi Kelompok 9.")
 
-    print("Terima kasih sudah menggunakan aplikasi Kelompok 9.")
+    if hasil and argumen.json:
+        ekspor_json(hasil, argumen.json)
+    if hasil and argumen.csv:
+        ekspor_csv(hasil, argumen.csv)
 
 
 if __name__ == "__main__":
