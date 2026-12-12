@@ -58,12 +58,24 @@ Organisasi  : Google Public DNS
 AS          : AS15169 Google LLC
 ```
 
-## Backlog pengembangan berikutnya
+## Pengembangan Activity 4
 
-Fitur berikut direncanakan untuk tahap berikutnya (Activity 4):
+Dari backlog yang disusun pada Activity 3, tiga fitur pertama sudah
+diimplementasikan pada Activity 4:
 
-1. Riwayat pencarian yang tersimpan di file.
-2. Ekspor hasil pencarian ke file JSON dan CSV.
-3. Pencarian banyak alamat sekaligus (batch) dari satu file.
+1. Riwayat pencarian tersimpan otomatis di `riwayat.json` dan bisa
+   ditampilkan dengan `python3 ip_info.py --riwayat`.
+2. Ekspor hasil ke JSON dan CSV dengan pilihan `--json` dan `--csv`.
+3. Pencarian banyak alamat sekaligus dari file dengan
+   `--batch contoh_daftar_ip.txt`.
+
+Pengujian otomatis ada di `test_ip_info.py` dan dijalankan dengan
+`python3 -m unittest test_ip_info -v`. Seluruh 13 pengujian lulus.
+Pipeline CI/CD untuk Jenkins ada di `Jenkinsfile`, tahapannya
+checkout dari GitHub, pasang dependensi, jalankan pengujian, lalu
+periksa aplikasi siap dijalankan.
+
+Backlog yang masih tersisa:
+
 4. Deteksi alamat IP publik perangkat sendiri.
 5. Tautan peta dari koordinat hasil pencarian.
